@@ -33,6 +33,7 @@ from openharness.engine.stream_events import (
 )
 from openharness.output_styles import load_output_styles
 from openharness.tasks import get_task_manager
+from openharness.tools.edit_approval import EditApprovalResult
 from openharness.ui.coordinator_drain import drain_coordinator_async_agents
 from openharness.ui.protocol import BackendEvent, FrontendImageAttachment, FrontendRequest, TranscriptItem
 from openharness.ui.runtime import build_runtime, close_runtime, handle_line, start_runtime
@@ -79,7 +80,7 @@ class ReactBackendHost:
         self._write_lock = asyncio.Lock()
         self._request_queue: asyncio.Queue[FrontendRequest] = asyncio.Queue()
         self._permission_requests: dict[str, asyncio.Future[bool]] = {}
-        self._edit_approval_requests: dict[str, asyncio.Future[str]] = {}
+        self._edit_approval_requests: dict[str, asyncio.Future[EditApprovalResult]] = {}
         self._question_requests: dict[str, asyncio.Future[str]] = {}
         self._permission_lock = asyncio.Lock()
         self._busy = False
@@ -788,13 +789,17 @@ class ReactBackendHost:
             return str(self._config.permission_mode or "")
         return str(self._bundle.app_state.get().permission_mode or "")
 
-    async def _ask_edit_approval(self, path: str, diff: str, added: int, removed: int) -> str:
+    async def _ask_edit_approval(
+        self, path: str, diff: str, added: int, removed: int
+    ) -> EditApprovalResult:
         if self._edit_always_approved or self._current_permission_mode() == "full_auto":
-            return "always"
+            return EditApprovalResult(reply="always")
 
         async with self._permission_lock:
             request_id = uuid4().hex
-            future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+            future: asyncio.Future[EditApprovalResult] = (
+                asyncio.get_running_loop().create_future()
+            )
             self._edit_approval_requests[request_id] = future
             await self._emit(
                 BackendEvent(
@@ -810,17 +815,17 @@ class ReactBackendHost:
                 )
             )
             try:
-                reply = await asyncio.wait_for(future, timeout=300)
+                result = await asyncio.wait_for(future, timeout=300)
             except asyncio.TimeoutError:
                 log.warning("Edit approval request %s timed out after 300s, denying", request_id)
-                reply = "reject"
+                result = EditApprovalResult(reply="reject")
             finally:
                 self._edit_approval_requests.pop(request_id, None)
                 await self._emit(BackendEvent(type="modal_request", modal=None))
 
-            if reply == "always":
+            if result.reply == "always":
                 self._edit_always_approved = True
-            return reply
+            return result
 
     async def _ask_question(self, question: str) -> str:
         request_id = uuid4().hex
@@ -934,8 +939,10 @@ async def run_backend_host(
 __all__ = ["run_backend_host", "ReactBackendHost", "BackendHostConfig"]
 
 
-def _edit_approval_reply_from_request(request: FrontendRequest) -> str:
+def _edit_approval_reply_from_request(request: FrontendRequest) -> EditApprovalResult:
     reply = (request.permission_reply or "").strip().lower()
-    if reply in {"once", "always", "reject"}:
-        return reply
-    return "once" if bool(request.allowed) else "reject"
+    if reply not in {"once", "always", "reject"}:
+        reply = "once" if bool(request.allowed) else "reject"
+    # #11 T4: carry the GUI's selected-hunk subset (None ⇒ apply all). Irrelevant
+    # on reject, but harmless to pass through; the tools only consult it on accept.
+    return EditApprovalResult(reply=reply, selected_hunks=request.selected_hunks)

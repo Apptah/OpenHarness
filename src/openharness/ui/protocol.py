@@ -53,6 +53,10 @@ class FrontendRequest(BaseModel):
     request_id: str | None = None
     allowed: bool | None = None
     permission_reply: str | None = None
+    # OpenCowork #11 T4: on an edit-approval the GUI may approve only a SUBSET of
+    # the proposed hunks. 0-based indices aligned with the renderer's diff parse;
+    # None/omitted ⇒ apply all hunks (backward-compatible default).
+    selected_hunks: list[int] | None = None
     answer: str | None = None
     images: list[FrontendImageAttachment] = Field(default_factory=list)
 

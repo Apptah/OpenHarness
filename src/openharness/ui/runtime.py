@@ -41,11 +41,15 @@ from openharness.prompts import build_runtime_system_prompt
 from openharness.state import AppState, AppStateStore
 from openharness.services.session_backend import DEFAULT_SESSION_BACKEND, SessionBackend
 from openharness.tools import ToolRegistry, create_default_tool_registry
+from openharness.tools.edit_approval import EditApprovalResult
 from openharness.keybindings import load_keybindings
 
 PermissionPrompt = Callable[[str, str], Awaitable[bool]]
 AskUserPrompt = Callable[[str], Awaitable[str]]
-EditApprovalPrompt = Callable[[str, str, int, int], Awaitable[str]]
+# #11 T4: the prompt may return a bare reply str (legacy / test doubles) OR an
+# EditApprovalResult carrying the selected-hunk subset. Tools normalize via
+# `coerce_approval`.
+EditApprovalPrompt = Callable[[str, str, int, int], Awaitable["EditApprovalResult | str"]]
 SystemPrinter = Callable[[str], Awaitable[None]]
 StreamRenderer = Callable[[StreamEvent], Awaitable[None]]
 ClearHandler = Callable[[], Awaitable[None]]

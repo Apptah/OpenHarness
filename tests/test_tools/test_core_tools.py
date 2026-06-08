@@ -14,6 +14,7 @@ from openharness.tools.cron_create_tool import CronCreateTool, CronCreateToolInp
 from openharness.tools.cron_delete_tool import CronDeleteTool, CronDeleteToolInput
 from openharness.tools.cron_list_tool import CronListTool, CronListToolInput
 from openharness.tools.config_tool import ConfigTool, ConfigToolInput
+from openharness.tools.edit_approval import EditApprovalResult
 from openharness.tools.enter_worktree_tool import EnterWorktreeTool, EnterWorktreeToolInput
 from openharness.tools.exit_worktree_tool import ExitWorktreeTool, ExitWorktreeToolInput
 from openharness.tools.file_edit_tool import FileEditTool, FileEditToolInput
@@ -124,6 +125,96 @@ async def test_file_edit_rejects_when_edit_approval_denied(tmp_path: Path):
     assert removed == 1
     assert "-two" in diff
     assert "+TWO" in diff
+
+
+# #11 T4: a 12-line file with edits at the first and last line produces two
+# distinct hunks (≥6 unchanged lines between them at 3-context). The GUI can
+# approve a subset; OH writes only those hunks.
+_TWO_HUNK_ORIGINAL = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"
+
+
+@pytest.mark.asyncio
+async def test_file_write_applies_only_selected_hunks(tmp_path: Path):
+    target = tmp_path / "notes.txt"
+    target.write_text(_TWO_HUNK_ORIGINAL, encoding="utf-8")
+    new_content = "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nTWELVE\n"
+
+    async def _approve_first(path: str, diff: str, added: int, removed: int):
+        del path, diff, added, removed
+        return EditApprovalResult(reply="once", selected_hunks=[0])
+
+    result = await FileWriteTool().execute(
+        FileWriteToolInput(path="notes.txt", content=new_content),
+        ToolExecutionContext(cwd=tmp_path, metadata={"edit_approval_prompt": _approve_first}),
+    )
+
+    assert result.is_error is False
+    # Only hunk 0 (line 1) applied; the last line stays original.
+    assert (
+        target.read_text(encoding="utf-8")
+        == "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_edit_applies_only_selected_hunks(tmp_path: Path):
+    target = tmp_path / "notes.txt"
+    target.write_text("X\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nX\n", encoding="utf-8")
+
+    async def _approve_second(path: str, diff: str, added: int, removed: int):
+        del path, diff, added, removed
+        return EditApprovalResult(reply="once", selected_hunks=[1])
+
+    result = await FileEditTool().execute(
+        FileEditToolInput(path="notes.txt", old_str="X", new_str="Y", replace_all=True),
+        ToolExecutionContext(cwd=tmp_path, metadata={"edit_approval_prompt": _approve_second}),
+    )
+
+    assert result.is_error is False
+    # Only the second X→Y (hunk 1) applied; the first X stays.
+    assert (
+        target.read_text(encoding="utf-8")
+        == "X\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nY\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_edit_empty_selection_applies_nothing(tmp_path: Path):
+    target = tmp_path / "notes.txt"
+    original = "X\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nX\n"
+    target.write_text(original, encoding="utf-8")
+
+    async def _approve_none(path: str, diff: str, added: int, removed: int):
+        del path, diff, added, removed
+        return EditApprovalResult(reply="once", selected_hunks=[])
+
+    result = await FileEditTool().execute(
+        FileEditToolInput(path="notes.txt", old_str="X", new_str="Y", replace_all=True),
+        ToolExecutionContext(cwd=tmp_path, metadata={"edit_approval_prompt": _approve_none}),
+    )
+
+    assert result.is_error is False
+    assert target.read_text(encoding="utf-8") == original  # empty subset ⇒ no change
+
+
+@pytest.mark.asyncio
+async def test_file_write_empty_selection_does_not_create_new_file(tmp_path: Path):
+    # #11 T4 (codex P2): approving zero hunks for a NEW path must NOT create an
+    # empty file (or its parent dirs) — it's "approve nothing", not "write empty".
+    target = tmp_path / "nested" / "new.txt"
+
+    async def _approve_none(path: str, diff: str, added: int, removed: int):
+        del path, diff, added, removed
+        return EditApprovalResult(reply="once", selected_hunks=[])
+
+    result = await FileWriteTool().execute(
+        FileWriteToolInput(path="nested/new.txt", content="a\nb\nc\n"),
+        ToolExecutionContext(cwd=tmp_path, metadata={"edit_approval_prompt": _approve_none}),
+    )
+
+    assert result.is_error is False
+    assert not target.exists()
+    assert not target.parent.exists()
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from openharness.tools.base import BaseTool, ToolExecutionContext, ToolResult
+from openharness.tools.edit_approval import coerce_approval
+from openharness.tools.partial_apply import apply_selected_hunks
 
 
 class FileWriteToolInput(BaseModel):
@@ -45,12 +47,22 @@ class FileWriteTool(BaseTool):
         if approval_prompt is not None:
             original = path.read_text(encoding="utf-8") if path.exists() else ""
             diff_text, added, removed = _compute_diff(str(path), original, arguments.content)
-            reply = await approval_prompt(str(path), diff_text, added, removed)
-            if reply == "reject":
+            result = coerce_approval(await approval_prompt(str(path), diff_text, added, removed))
+            if result.reply == "reject":
                 return ToolResult(output=f"Write rejected by user: {path}", is_error=True)
+            # #11 T4: an empty subset = the user approved NO hunks → leave the file
+            # (and its parent dirs) as-is. Crucially, do NOT create a new path as an
+            # empty file just because apply_selected_hunks([]) returns "" (codex P2).
+            if result.selected_hunks is not None and len(result.selected_hunks) == 0:
+                return ToolResult(output=f"No hunks approved; {path} left unchanged")
+            # Apply only the GUI-selected hunks when a subset was approved
+            # (None ⇒ write the full proposed content — unchanged default).
+            content = arguments.content
+            if result.selected_hunks is not None:
+                content = apply_selected_hunks(original, arguments.content, result.selected_hunks)
             if arguments.create_directories:
                 path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(arguments.content, encoding="utf-8")
+            path.write_text(content, encoding="utf-8")
             stats = f"  ({_ANSI_GREEN}+{added}{_ANSI_RESET} {_ANSI_RED}-{removed}{_ANSI_RESET})"
             return ToolResult(output=f"Wrote {path}{stats}")
 
