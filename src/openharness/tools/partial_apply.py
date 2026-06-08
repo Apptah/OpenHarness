@@ -7,9 +7,11 @@ selected hunks applied.
 `file_edit_tool._compute_diff` shows the user a unified diff produced by
 ``difflib.unified_diff(original.splitlines(keepends=True), ...)`` with the default
 3 lines of context. That function is built on
-``SequenceMatcher.get_grouped_opcodes(n)`` with the same ``n``, so grouping here
-with ``n=3`` yields hunks in the SAME order and segmentation as the ``@@`` blocks
-the renderer parses — hunk index ``i`` means the same thing on both sides.
+``SequenceMatcher.get_grouped_opcodes(n)``, so grouping here with the SAME ``n``
+AND the same ``autojunk`` (unified_diff's default, ``autojunk=True``) yields hunks
+in the SAME order and segmentation as the ``@@`` blocks the renderer parses — hunk
+index ``i`` means the same thing on both sides. Both knobs must match or "apply
+hunk N" would diverge from what the user reviewed.
 
 Working from grouped opcodes (exact 0-based ``(i1, i2, j1, j2)`` line indices)
 sidesteps every 1-based / insertion-position off-by-one hazard of re-parsing the
@@ -34,7 +36,12 @@ def _grouped(original: str, updated: str) -> tuple[list[str], list[str], list[li
     """
     orig_lines = original.splitlines(keepends=True)
     new_lines = updated.splitlines(keepends=True)
-    matcher = difflib.SequenceMatcher(a=orig_lines, b=new_lines, autojunk=False)
+    # autojunk MUST match `difflib.unified_diff`'s default (autojunk=True): that is
+    # the diff the user actually sees + the renderer parses + indexes into. With
+    # autojunk=False here the "popular line" heuristic differs, so for large files
+    # with repeated lines our @@ grouping could diverge from the shown diff and
+    # "apply hunk N" would apply a different subset than reviewed (codex-review P2).
+    matcher = difflib.SequenceMatcher(a=orig_lines, b=new_lines, autojunk=True)
     groups = list(matcher.get_grouped_opcodes(_CONTEXT_LINES))
     return orig_lines, new_lines, groups
 

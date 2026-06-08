@@ -8,6 +8,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from openharness.tools.base import BaseTool, ToolExecutionContext, ToolResult
+from openharness.tools.edit_approval import coerce_approval
+from openharness.tools.partial_apply import apply_selected_hunks
 
 
 class FileEditToolInput(BaseModel):
@@ -57,9 +59,17 @@ class FileEditTool(BaseTool):
         approval_prompt = context.metadata.get("edit_approval_prompt") if context.metadata else None
         if approval_prompt is not None:
             diff_text, added, removed = _compute_diff(str(path), original, updated)
-            reply = await approval_prompt(str(path), diff_text, added, removed)
-            if reply == "reject":
+            result = coerce_approval(await approval_prompt(str(path), diff_text, added, removed))
+            if result.reply == "reject":
                 return ToolResult(output=f"Edit rejected by user: {path}", is_error=True)
+            # #11 T4: an empty subset = the user approved NO hunks → leave the file
+            # untouched (don't write the unchanged original back; codex-review P2).
+            if result.selected_hunks is not None and len(result.selected_hunks) == 0:
+                return ToolResult(output=f"No hunks approved; {path} left unchanged")
+            # When the GUI approved only a subset, reconstruct the file with just
+            # those (None ⇒ apply all — the unchanged default).
+            if result.selected_hunks is not None:
+                updated = apply_selected_hunks(original, updated, result.selected_hunks)
             path.write_text(updated, encoding="utf-8")
             stats = f"  ({_ANSI_GREEN}+{added}{_ANSI_RESET} {_ANSI_RED}-{removed}{_ANSI_RESET})"
             return ToolResult(output=f"Updated {path}{stats}")

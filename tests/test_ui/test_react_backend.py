@@ -14,6 +14,7 @@ from openharness.api.usage import UsageSnapshot
 from openharness.engine.stream_events import CompactProgressEvent
 from openharness.engine.messages import ConversationMessage, ImageBlock, TextBlock
 from openharness.config.settings import Settings, save_settings
+from openharness.tools.edit_approval import EditApprovalResult
 from openharness.ui.backend_host import (
     BackendHostConfig,
     ReactBackendHost,
@@ -218,7 +219,10 @@ async def test_read_requests_resolves_edit_approval_response_without_queueing(mo
     await host._read_requests()
 
     assert fut.done()
-    assert fut.result() == "always"
+    # #11 T4: the future now resolves to an EditApprovalResult (reply + optional
+    # selected_hunks); this request carried no subset → None (apply all).
+    assert fut.result().reply == "always"
+    assert fut.result().selected_hunks is None
     queued = await host._request_queue.get()
     assert queued.type == "shutdown"
     assert host._request_queue.empty()
@@ -851,12 +855,14 @@ async def test_ask_edit_approval_remembers_always_choice():
     async def _resolver():
         while not host._edit_approval_requests:
             await asyncio.sleep(0)
-        next(iter(host._edit_approval_requests.values())).set_result("always")
+        next(iter(host._edit_approval_requests.values())).set_result(
+            EditApprovalResult(reply="always")
+        )
 
     asyncio.create_task(_resolver())
     reply = await host._ask_edit_approval("notes.txt", "@@ -1 +1 @@\n-old\n+new", 1, 1)
 
-    assert reply == "always"
+    assert reply.reply == "always"
     assert host._edit_always_approved is True
     assert any(
         event.type == "modal_request"
@@ -868,7 +874,7 @@ async def test_ask_edit_approval_remembers_always_choice():
     events.clear()
     second_reply = await host._ask_edit_approval("notes.txt", "@@ -1 +1 @@\n-old\n+new", 1, 1)
 
-    assert second_reply == "always"
+    assert second_reply.reply == "always"
     assert events == []
 
 
@@ -887,5 +893,5 @@ async def test_ask_edit_approval_skips_when_session_mode_is_full_auto():
 
     reply = await host._ask_edit_approval("notes.txt", "@@ -1 +1 @@\n-old\n+new", 1, 1)
 
-    assert reply == "always"
+    assert reply.reply == "always"
     assert events == []
